@@ -17,7 +17,7 @@ import threading
 from datetime import datetime
 from typing import List, Optional, Dict, Any
 
-from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Query, BackgroundTasks
+from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Query, BackgroundTasks, Request
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -140,12 +140,15 @@ async def upload_dataset(file: UploadFile = File(...)):
 
 
 @app.post("/api/upload-photos")
-async def upload_photos_direct(files: List[UploadFile] = File(...)):
+async def upload_photos_direct(request: Request):
     """
-    Offline-first direct photo import: allows users to select photos directly
-    from their computer/camera/SD card without needing a spreadsheet or internet connection.
+    Offline-first direct photo/folder import: allows users to select photos or an entire folder
+    directly from their computer/camera/SD card without needing a spreadsheet or internet connection.
     """
-    if not files:
+    form = await request.form(max_files=10000, max_fields=10000)
+    raw_files = form.getlist("files")
+    folder_name = str(form.get("folder_name") or "").strip()
+    if not raw_files:
         raise HTTPException(status_code=400, detail="No photo files received.")
 
     upload_id = str(uuid.uuid4())
@@ -153,25 +156,34 @@ async def upload_photos_direct(files: List[UploadFile] = File(...)):
     os.makedirs(upload_folder, exist_ok=True)
 
     photo_records = []
-    for f in files:
-        ext = os.path.splitext(f.filename)[1].lower()
-        if ext in ('.jpg', '.jpeg', '.png', '.webp'):
-            safe_fname = os.path.basename(f.filename)
-            save_path = os.path.join(upload_folder, safe_fname)
-            with open(save_path, "wb") as out_f:
-                content = await f.read()
-                out_f.write(content)
-            photo_records.append({"filename": safe_fname, "path": save_path})
+    for idx, f in enumerate(raw_files, start=1):
+        try:
+            fname = getattr(f, "filename", None)
+            if not fname:
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext in ('.jpg', '.jpeg', '.png', '.webp'):
+                safe_fname = os.path.basename(fname.replace("\\", "/"))
+                disk_name = f"{idx:04d}_{safe_fname}"
+                save_path = os.path.join(upload_folder, disk_name)
+                with open(save_path, "wb") as out_f:
+                    content = await f.read()
+                    out_f.write(content)
+                photo_records.append({"filename": safe_fname, "path": save_path})
+        finally:
+            if hasattr(f, "close"):
+                await f.close()
 
     if not photo_records:
         raise HTTPException(status_code=400, detail="No valid JPG or PNG images found in selection.")
 
     ds = create_dataset_from_local_photo_records(photo_records)
     v_res = ds["validation_result"]
+    display_label = f"Folder: {folder_name} ({len(photo_records)} Photos)" if folder_name else f"{len(photo_records)} Local Photos"
 
     UPLOADS_DATA[upload_id] = {
         "upload_id": upload_id,
-        "filename": f"{len(photo_records)} Local Photos",
+        "filename": display_label,
         "file_path": upload_folder,
         "headers": ds["headers"],
         "rows": ds["rows"],
@@ -183,7 +195,7 @@ async def upload_photos_direct(files: List[UploadFile] = File(...)):
 
     return {
         "upload_id": upload_id,
-        "filename": f"{len(photo_records)} Local Photos",
+        "filename": display_label,
         "total_rows": len(photo_records),
         "headers": ds["headers"],
         "detected_columns": {"url_col": ds["url_col"], "id_col": ds["id_col"], "date_col": ds["date_col"]},

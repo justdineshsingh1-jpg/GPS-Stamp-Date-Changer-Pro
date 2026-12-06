@@ -132,26 +132,32 @@
         <span class="text-xs text-slate-400">Supports .xlsx, .xls, .csv</span>
       </div>
 
+      <!-- Hidden File / Photo / Folder Inputs (kept outside dropzone so they persist across uploads) -->
+      <input type="file" id="file-input" class="hidden" accept=".xlsx,.xls,.csv">
+      <input type="file" id="photos-input" class="hidden" multiple accept="image/jpeg,image/png,image/webp">
+      <input type="file" id="folder-input" class="hidden" webkitdirectory directory multiple>
+
       <!-- Dropzone -->
       <div id="dropzone" class="border-2 border-dashed border-slate-700 hover:border-sky-500 rounded-2xl p-8 text-center transition cursor-pointer bg-slate-950/40">
-        <input type="file" id="file-input" class="hidden" accept=".xlsx,.xls,.csv">
         <div class="flex flex-col items-center justify-center space-y-3">
           <div class="w-12 h-12 rounded-full bg-sky-500/10 flex items-center justify-center text-sky-400">
             <i data-lucide="upload-cloud" class="w-6 h-6"></i>
           </div>
           <div>
-            <p class="text-sm font-semibold text-white">Click or drag & drop survey spreadsheet or photos here</p>
-            <p class="text-xs text-slate-400 mt-1">Accepts Excel/CSV spreadsheets or you can select/drag photos directly (100% offline)</p>
+            <p class="text-sm font-semibold text-white">Click or drag & drop survey spreadsheet, photos, or an entire folder here</p>
+            <p class="text-xs text-slate-400 mt-1">Accepts Excel/CSV spreadsheets, individual photos, or a full local folder (100% offline)</p>
           </div>
           <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button type="button" id="btn-select-folder" onclick="event.stopPropagation(); document.getElementById('folder-input').click();" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 transition shadow-lg shadow-sky-500/10 cursor-pointer">
+              <i data-lucide="folder-up" class="w-3.5 h-3.5 text-sky-400"></i> Upload Photo Folder
+            </button>
             <button type="button" id="btn-select-photos" onclick="event.stopPropagation(); document.getElementById('photos-input').click();" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 transition shadow-lg shadow-emerald-500/10 cursor-pointer">
-              <i data-lucide="image-plus" class="w-3.5 h-3.5 text-emerald-400"></i> Or Select Local Photos Directly (100% Offline No Spreadsheet Needed)
+              <i data-lucide="image-plus" class="w-3.5 h-3.5 text-emerald-400"></i> Select Local Photos
             </button>
             <button type="button" id="btn-load-demo" onclick="event.stopPropagation(); loadDemoSurvey();" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 transition shadow-lg shadow-indigo-500/10 cursor-pointer">
               <i data-lucide="play-circle" class="w-3.5 h-3.5 text-indigo-400"></i> Try Demo Survey (5 Field Photos)
             </button>
           </div>
-          <input type="file" id="photos-input" class="hidden" multiple accept="image/jpeg,image/png,image/webp">
         </div>
       </div>
 
@@ -701,49 +707,134 @@
     inputToDate.addEventListener('input', updateLiveDateDisplay);
     updateLiveDateDisplay();
 
-    // Dropzone Events
+    // Dropzone & Upload Events
     dropzone.addEventListener('click', () => fileInput.click());
     dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('border-sky-500', 'bg-sky-500/5'); });
     dropzone.addEventListener('dragleave', () => { dropzone.classList.remove('border-sky-500', 'bg-sky-500/5'); });
+
     const photosInput = document.getElementById('photos-input');
+    const folderInput = document.getElementById('folder-input');
+
     photosInput.addEventListener('change', (e) => {
-      if (e.target.files.length) handlePhotosUpload(e.target.files);
+      if (e.target.files.length) handlePhotosUpload(e.target.files, '');
+      photosInput.value = '';
     });
 
-    dropzone.addEventListener('drop', (e) => {
-      e.preventDefault();
-      dropzone.classList.remove('border-sky-500', 'bg-sky-500/5');
-      if (e.dataTransfer.files.length) {
-        const first = e.dataTransfer.files[0];
-        if (first.name.match(/\.(xlsx|xls|csv)$/i)) {
-          handleFileUpload(first);
-        } else {
-          handlePhotosUpload(e.dataTransfer.files);
-        }
+    folderInput.addEventListener('change', (e) => {
+      if (e.target.files.length) {
+        const firstRel = e.target.files[0].webkitRelativePath || '';
+        const folderName = firstRel.includes('/') ? firstRel.split('/')[0] : 'Selected Folder';
+        handlePhotosUpload(e.target.files, folderName);
       }
+      folderInput.value = '';
     });
+
     fileInput.addEventListener('change', (e) => {
       if (e.target.files.length) handleFileUpload(e.target.files[0]);
+      fileInput.value = '';
     });
 
-    // Offline Direct Photos Upload Handler
-    async function handlePhotosUpload(fileList) {
-      const formData = new FormData();
-      let count = 0;
+    async function collectFilesFromDataTransfer(dataTransfer) {
+      const collected = [];
+      let detectedFolder = '';
+      if (dataTransfer.items && dataTransfer.items.length > 0 && typeof dataTransfer.items[0].webkitGetAsEntry === 'function') {
+        const readEntry = async (entry) => {
+          if (!entry) return;
+          if (entry.isFile) {
+            await new Promise((resolve) => {
+              entry.file((file) => { collected.push(file); resolve(); }, () => resolve());
+            });
+          } else if (entry.isDirectory) {
+            if (!detectedFolder) detectedFolder = entry.name;
+            const reader = entry.createReader();
+            const readAll = async () => {
+              const batch = await new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+              if (!batch || batch.length === 0) return;
+              for (const child of batch) await readEntry(child);
+              await readAll();
+            };
+            await readAll();
+          }
+        };
+        const entries = [];
+        for (let i = 0; i < dataTransfer.items.length; i++) {
+          const entry = dataTransfer.items[i].webkitGetAsEntry();
+          if (entry) entries.push(entry);
+        }
+        for (const entry of entries) await readEntry(entry);
+      } else if (dataTransfer.files) {
+        for (let i = 0; i < dataTransfer.files.length; i++) collected.push(dataTransfer.files[i]);
+      }
+      return { files: collected, folderName: detectedFolder };
+    }
+
+    dropzone.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('border-sky-500', 'bg-sky-500/5');
+      const { files, folderName } = await collectFilesFromDataTransfer(e.dataTransfer);
+      if (files.length === 0) return;
+      if (files.length === 1 && files[0].name.match(/\.(xlsx|xls|csv)$/i)) {
+        handleFileUpload(files[0]);
+      } else {
+        handlePhotosUpload(files, folderName);
+      }
+    });
+
+    function renderDropzoneSuccess(titleMsg, subtitleMsg) {
+      dropzone.innerHTML = `
+        <div class="py-3 flex flex-col items-center gap-2">
+          <i data-lucide="check-circle" class="w-6 h-6 text-emerald-400"></i>
+          <p class="text-xs text-emerald-400 font-semibold">${titleMsg}</p>
+          <p class="text-[11px] text-slate-400">${subtitleMsg}</p>
+          <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button type="button" onclick="event.stopPropagation(); document.getElementById('folder-input').click();" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-semibold bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border border-sky-500/30 transition cursor-pointer">
+              <i data-lucide="folder-up" class="w-3 h-3"></i> Change Folder
+            </button>
+            <button type="button" onclick="event.stopPropagation(); document.getElementById('photos-input').click();" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 transition cursor-pointer">
+              <i data-lucide="image-plus" class="w-3 h-3"></i> Select Photos
+            </button>
+            <button type="button" onclick="event.stopPropagation(); document.getElementById('file-input').click();" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer">
+              <i data-lucide="file-spreadsheet" class="w-3 h-3"></i> Upload Excel/CSV
+            </button>
+          </div>
+        </div>`;
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function resetKPIsForUpload(total, valid) {
+      document.getElementById('kpi-total').textContent = total;
+      document.getElementById('kpi-ready').textContent = valid;
+      document.getElementById('kpi-processing').textContent = 0;
+      document.getElementById('kpi-completed').textContent = 0;
+      document.getElementById('kpi-failed').textContent = 0;
+      document.getElementById('kpi-remaining').textContent = valid;
+    }
+
+    // Offline Direct Photos / Folder Upload Handler
+    async function handlePhotosUpload(fileList, folderName = '') {
+      const imageFiles = [];
       for (let i = 0; i < fileList.length; i++) {
         const f = fileList[i];
         if (f.type.startsWith('image/') || f.name.match(/\.(jpg|jpeg|png|webp)$/i)) {
-          formData.append('files', f);
-          count++;
+          imageFiles.push(f);
         }
       }
-      if (count === 0) {
-        alert("Please select valid image files (.jpg, .jpeg, .png).");
+      if (imageFiles.length === 0) {
+        alert("No valid images (.jpg, .jpeg, .png, .webp) found in the selected files/folder.");
         return;
       }
 
+      // Natural filename sort so IMG_1, IMG_2, ..., IMG_10 stay ordered
+      imageFiles.sort((a, b) => (a.webkitRelativePath || a.name).localeCompare((b.webkitRelativePath || b.name), undefined, { numeric: true, sensitivity: 'base' }));
+
+      const formData = new FormData();
+      if (folderName) formData.append('folder_name', folderName);
+      for (const f of imageFiles) {
+        formData.append('files', f, f.name);
+      }
+
       try {
-        dropzone.innerHTML = `<div class="py-6 flex flex-col items-center gap-2"><i data-lucide="loader" class="w-8 h-8 text-emerald-400 animate-spin"></i><p class="text-xs text-slate-300">Loading ${count} local photos into offline workspace...</p></div>`;
+        dropzone.innerHTML = `<div class="py-6 flex flex-col items-center gap-2"><i data-lucide="loader" class="w-8 h-8 text-emerald-400 animate-spin"></i><p class="text-xs text-slate-300">Loading ${imageFiles.length} local photos${folderName ? ` from "${folderName}"` : ''} into offline workspace...</p></div>`;
         if (window.lucide) lucide.createIcons();
 
         const resp = await fetch('/api/upload-photos', { method: 'POST', body: formData });
@@ -761,9 +852,12 @@
 
         datasetConfig.classList.remove('hidden');
         stepDateConfig.classList.remove('hidden');
+        resetKPIsForUpload(data.total_rows, data.summary.valid);
 
-        dropzone.innerHTML = `<div class="py-3 flex flex-col items-center gap-1.5"><i data-lucide="check-circle" class="w-6 h-6 text-emerald-400"></i><p class="text-xs text-emerald-400 font-semibold">${data.filename} loaded (${data.total_rows} photos ready for offline processing)</p><p class="text-[11px] text-slate-400">Click to select different photos or spreadsheet</p></div>`;
-        if (window.lucide) lucide.createIcons();
+        renderDropzoneSuccess(
+          `${data.filename} loaded (${data.total_rows} photos ready for offline processing)`,
+          'Click below or drag & drop to choose a different folder, photos, or spreadsheet'
+        );
       } catch (err) {
         alert("Failed to load photos: " + err.message);
         location.reload();
@@ -794,15 +888,12 @@
 
         datasetConfig.classList.remove('hidden');
         stepDateConfig.classList.remove('hidden');
+        resetKPIsForUpload(data.total_rows, data.summary.valid);
 
-        // Restore dropzone text
-        dropzone.innerHTML = `<div class="py-3 flex flex-col items-center gap-1.5"><i data-lucide="check-circle" class="w-6 h-6 text-emerald-400"></i><p class="text-xs text-emerald-400 font-semibold">${data.filename} uploaded successfully</p><p class="text-[11px] text-slate-400">Click to upload a different spreadsheet</p></div>`;
-        lucide.createIcons();
-
-        // Update KPIs
-        document.getElementById('kpi-total').textContent = data.total_rows;
-        document.getElementById('kpi-ready').textContent = data.summary.valid;
-        document.getElementById('kpi-remaining').textContent = data.summary.valid;
+        renderDropzoneSuccess(
+          `${data.filename} uploaded successfully`,
+          'Click below or drag & drop to choose a different spreadsheet, folder, or photos'
+        );
 
       } catch (err) {
         alert("Upload error: " + err.message);

@@ -116,6 +116,33 @@ class TestAPIEndpoints(unittest.TestCase):
         self.assertEqual(zip_resp.status_code, 200)
         self.assertGreater(len(zip_resp.content), 2000)
 
+    def test_04_direct_folder_photo_upload(self):
+        """Verify direct folder / multi-photo offline upload and preview."""
+        img1 = os.path.join(SAMPLES_DIR, "IMG001.jpg")
+        img2 = os.path.join(SAMPLES_DIR, "IMG002.jpg")
+        with open(img1, "rb") as f1, open(img2, "rb") as f2:
+            resp = self.client.post(
+                "/api/upload-photos",
+                data={"folder_name": "Survey_Folder"},
+                files=[
+                    ("files", ("IMG001.jpg", f1, "image/jpeg")),
+                    ("files", ("IMG002.jpg", f2, "image/jpeg")),
+                ]
+            )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertIn("Survey_Folder", data["filename"])
+        self.assertEqual(data["total_rows"], 2)
+        self.assertEqual(data["summary"]["valid"], 2)
+
+        preview_resp = self.client.post("/api/preview-stamp", json={
+            "upload_id": data["upload_id"],
+            "row_id": 1,
+            "target_date": "24/09/2026"
+        })
+        self.assertEqual(preview_resp.status_code, 200)
+        self.assertTrue(preview_resp.json()["success"])
+
 
 if __name__ == "__main__":
     unittest.main()
