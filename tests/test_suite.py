@@ -24,7 +24,7 @@ from importer import (
     detect_columns,
     inspect_and_validate_dataset
 )
-from engine import process_gps_image, clean_and_replace_stamp_text, detect_map_camera_elements
+from engine import process_gps_image, clean_and_replace_stamp_text, detect_map_camera_elements, parse_stamp_text
 from reporter import generate_excel_report, generate_csv_report, build_zip_package
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -197,6 +197,47 @@ class TestImageEditingAndPreservation(unittest.TestCase):
         png_edited = cv2.imread(out_png)
         png_diff = np.max(cv2.absdiff(png_orig[0:int(h * 0.50), :], png_edited[0:int(h * 0.50), :]))
         self.assertEqual(png_diff, 0, "Lossless pixel preservation was not exactly 0!")
+
+    def test_parse_stamp_variants(self):
+        """Verify abbreviated weekdays, unpadded hours, glued PMGMT, and optional GMT."""
+        cases = [
+            ("Sat,05/12/20264:42PM", "Saturday", "abbr", "4:42 PM", ""),
+            ("Sunday,06/12/202603:10PM", "Sunday", "full", "03:10 PM", ""),
+            ("Wednesday,02/09/202612:55PMGMT", "Wednesday", "full", "12:55 PM", "GMT"),
+            ("Monday,08/06/202609:15AMGMT+05:30", "Monday", "full", "09:15 AM", "GMT +05:30"),
+        ]
+        for raw, exp_day, exp_fmt, exp_time, exp_tz in cases:
+            parsed = parse_stamp_text(raw)
+            self.assertEqual(parsed["detected_day"], exp_day, raw)
+            self.assertEqual(parsed["weekday_format"], exp_fmt, raw)
+            self.assertEqual(parsed["time_str"], exp_time, raw)
+            self.assertEqual(parsed["tz_str"], exp_tz, raw)
+
+    def test_abbreviated_weekday_and_no_gmt_overlay(self):
+        """Verify abbreviated weekday + QR-style card preserves exact format without adding GMT."""
+        from PIL import Image, ImageDraw
+        from engine import load_font
+
+        w, h = 800, 600
+        canvas = Image.new("RGB", (w, h), (160, 175, 190))
+        draw = ImageDraw.Draw(canvas)
+        # Translucent dark card with bright white QR placeholder on right
+        draw.rectangle([20, 460, 780, 585], fill=(48, 50, 54))
+        draw.rectangle([670, 472, 768, 570], fill=(245, 245, 245))
+        draw.rectangle([32, 472, 128, 570], fill=(90, 110, 95))
+        f_title = load_font("arial", 20)
+        f_body = load_font("arial", 16)
+        draw.text((142, 478), "Guwahati, Assam", fill=(255, 255, 255), font=f_title)
+        draw.text((142, 506), "Lat 26.124277 Long 91.731128", fill=(180, 210, 245), font=f_body)
+        draw.text((142, 530), "Sat, 05/12/2026 4:42 PM", fill=(215, 215, 215), font=f_body)
+        draw.text((142, 552), "Note : Captured by GPS Map Camera", fill=(170, 170, 170), font=f_body)
+
+        img_bgr = cv2.cvtColor(np.array(canvas), cv2.COLOR_RGB2BGR)
+        res = process_gps_image(img_bgr, None, datetime(2026, 9, 24))
+        self.assertTrue(res["success"])
+        self.assertIn("Thu, 24/09/2026 4:42 PM", res["message"])
+        self.assertNotIn("GMT", res["message"])
+        self.assertEqual(res["original_tz"], "")
 
 
 if __name__ == "__main__":
