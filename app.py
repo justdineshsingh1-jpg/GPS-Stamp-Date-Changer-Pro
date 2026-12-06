@@ -516,9 +516,11 @@ async def retry_failed(job_id: str):
         raise HTTPException(status_code=404, detail="Job not found")
     
     job = ACTIVE_JOBS[job_id]
+    if job.state in ("downloading", "processing"):
+        return {"retried": 0, "message": "Batch is currently running. Please wait until it finishes (or pause/cancel) before retrying failed items."}
     failed_items = [i for i in job.items if i["status"] in ("failed", "needs_review")]
     if not failed_items:
-        return {"retried": 0, "message": "No failed items to retry"}
+        return {"retried": 0, "message": "No failed items to retry."}
 
     def retry_worker():
         for item in failed_items:
@@ -528,8 +530,9 @@ async def retry_failed(job_id: str):
             # Re-download if needed
             if not os.path.exists(raw_path):
                 from batch_processor import download_single_image
-                succ, _ = download_single_image(item["normalized_url"], raw_path)
+                succ, dl_msg = download_single_image(item["normalized_url"], raw_path)
                 if not succ:
+                    item["error_message"] = dl_msg
                     continue
 
             target_dt = item.get("date_dt") or datetime.now()

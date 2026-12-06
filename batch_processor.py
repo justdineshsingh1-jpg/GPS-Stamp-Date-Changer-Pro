@@ -52,11 +52,45 @@ def get_download_session() -> requests.Session:
     return _SESSION
 
 
+def _save_image_stream(resp: requests.Response, out_path: str) -> Tuple[bool, str]:
+    """Saves an HTTP image stream to disk and verifies minimum file size."""
+    with open(out_path, 'wb') as f:
+        for chunk in resp.iter_content(chunk_size=65536):
+            if chunk:
+                f.write(chunk)
+    if os.path.exists(out_path) and os.path.getsize(out_path) > 512:
+        return True, "Download successful"
+    if os.path.exists(out_path):
+        os.remove(out_path)
+    return False, "Downloaded file was empty or too small to be a valid image"
+
+
+def _classify_gdrive_html(html_text: str) -> Tuple[str, Optional[str]]:
+    """
+    Inspects an HTML response from Google Drive to distinguish a private/sign-in gate
+    from a large-file confirmation form. Returns (error_message, confirm_url_or_none).
+    """
+    low = html_text.lower()
+    if any(tok in low for tok in ("accounts.google.com", "servicelogin", "sign in - google", "google drive: sign-in", "you need access")):
+        return (
+            "Google Drive file is private/restricted (Sign-in required). Share the files as 'Anyone with the link -> Viewer' or download them to your PC and use 'Select Local Photos Directly'.",
+            None
+        )
+    # Check for virus-scan / large-file confirm parameters
+    m_uuid = re.search(r'name="uuid"\s+value="([^"]+)"', html_text)
+    m_conf = re.search(r'confirm=([0-9A-Za-z_-]+)', html_text)
+    if m_uuid:
+        return ("Google Drive virus-scan confirmation required", f"uuid={m_uuid.group(1)}")
+    if m_conf:
+        return ("Google Drive confirmation token required", f"confirm={m_conf.group(1)}")
+    return ("Google Drive returned an HTML page instead of an image (check link permissions)", None)
+
+
 def download_single_image(url: str, out_path: str, max_retries: int = 4, timeout_sec: int = 35) -> Tuple[bool, str]:
     """
     Downloads an image from HTTP/HTTPS or copies from a local path.
     Applies SSRF safety validation, connection pooling, multi-strategy Google Drive downloading,
-    and resilient exponential backoff for DNS and socket stability.
+    explicit permission/HTML detection, and exponential backoff for transient errors.
     """
     if os.path.exists(out_path) and os.path.getsize(out_path) > 1024:
         return True, "Already cached"
@@ -85,48 +119,73 @@ def download_single_image(url: str, out_path: str, max_retries: int = 4, timeout
     if not gdrive_match and "drive.google.com" in url_str:
         gdrive_match = re.search(r'[?&]id=([a-zA-Z0-9_-]+)', url_str)
 
-    last_error = "Unknown download failure"
+    last_error = "Unable to reach image URL"
 
     for attempt in range(1, max_retries + 1):
         try:
             if gdrive_match:
                 fid = gdrive_match.group(1)
-                # Polite concurrency throttle for Google Drive
                 with _GDRIVE_SEMAPHORE:
                     urls_to_try = [
                         f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t",
                         f"https://lh3.googleusercontent.com/d/{fid}",
                         f"https://drive.google.com/uc?export=download&id={fid}&confirm=t"
                     ]
+                    auth_blocked_count = 0
                     for u in urls_to_try:
                         try:
                             resp = session.get(u, stream=True, timeout=timeout_sec)
-                            if resp.status_code == 200:
-                                ct = resp.headers.get('content-type', '').lower()
-                                if 'text/html' not in ct:
-                                    with open(out_path, 'wb') as f:
-                                        for chunk in resp.iter_content(chunk_size=65536):
-                                            f.write(chunk)
-                                    if os.path.exists(out_path) and os.path.getsize(out_path) > 512:
-                                        return True, "Download successful"
+                            ct = resp.headers.get('content-type', '').lower()
+                            if resp.status_code == 200 and 'text/html' not in ct:
+                                ok, msg = _save_image_stream(resp, out_path)
+                                if ok:
+                                    return True, msg
+                                last_error = msg
+                            elif resp.status_code == 200 and 'text/html' in ct:
+                                html_snippet = resp.text[:60000]
+                                html_err, token_hint = _classify_gdrive_html(html_snippet)
+                                last_error = html_err
+                                if token_hint:
+                                    follow_url = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t&{token_hint}"
+                                    resp2 = session.get(follow_url, stream=True, timeout=timeout_sec)
+                                    ct2 = resp2.headers.get('content-type', '').lower()
+                                    if resp2.status_code == 200 and 'text/html' not in ct2:
+                                        ok2, msg2 = _save_image_stream(resp2, out_path)
+                                        if ok2:
+                                            return True, msg2
+                                elif "Sign-in required" in html_err:
+                                    auth_blocked_count += 1
+                            elif resp.status_code in (401, 403):
+                                last_error = f"Access denied by Google Drive (HTTP {resp.status_code}). Check sharing permissions."
+                                auth_blocked_count += 1
+                            elif resp.status_code == 404:
+                                last_error = "Google Drive file not found (HTTP 404)."
+                                auth_blocked_count += 1
+                            else:
+                                last_error = f"Google Drive returned HTTP {resp.status_code} ({ct or 'unknown type'})"
                         except Exception as inner_e:
                             last_error = str(inner_e)
+
+                    # Fail fast when all endpoints require login or return 401/403/404
+                    if auth_blocked_count >= len(urls_to_try):
+                        return False, last_error
             else:
                 download_url = normalize_google_drive_url(url_str)
                 resp = session.get(download_url, stream=True, timeout=timeout_sec)
-                if resp.status_code == 200:
-                    ct = resp.headers.get('content-type', '').lower()
-                    if 'text/html' not in ct:
-                        with open(out_path, 'wb') as f:
-                            for chunk in resp.iter_content(chunk_size=65536):
-                                f.write(chunk)
-                        if os.path.exists(out_path) and os.path.getsize(out_path) > 512:
-                            return True, "Download successful"
-                last_error = f"HTTP {resp.status_code} ({resp.headers.get('content-type', '')})"
+                ct = resp.headers.get('content-type', '').lower()
+                if resp.status_code == 200 and 'text/html' not in ct:
+                    ok, msg = _save_image_stream(resp, out_path)
+                    if ok:
+                        return True, msg
+                    last_error = msg
+                elif resp.status_code in (401, 403, 404):
+                    return False, f"Image URL inaccessible (HTTP {resp.status_code})"
+                else:
+                    last_error = f"HTTP {resp.status_code} ({ct or 'unknown content type'})"
         except Exception as e:
             last_error = str(e)
 
-        # Exponential backoff for DNS and network recovery
+        # Exponential backoff for transient DNS and network recovery
         time.sleep(1.5 * attempt)
 
     return False, f"Download failed after {max_retries} attempts: {last_error}"

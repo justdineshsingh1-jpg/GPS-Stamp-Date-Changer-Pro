@@ -151,6 +151,23 @@ class TestImporterAndSecurity(unittest.TestCase):
         cols = detect_columns(headers, rows)
         self.assertIsNotNone(cols["url_col"])
 
+    def test_word_boundary_id_column_detection_and_gdrive_html_classification(self):
+        """Verify 'Width of Road' is not mistaken for 'id' and Drive sign-in HTML is flagged clearly."""
+        from batch_processor import _classify_gdrive_html
+
+        headers = ["Date", "Width of Road(Feet)Appx", "Photo Link"]
+        rows = [["05/12/2026", "12", "https://drive.google.com/file/d/abc123/view"]]
+        cols = detect_columns(headers, rows)
+        self.assertEqual(cols["url_col"], 2)
+        self.assertIsNone(cols["id_col"])
+
+        err, hint = _classify_gdrive_html("<html><title>Google Drive: Sign-in</title></html>")
+        self.assertIn("private/restricted", err)
+        self.assertIsNone(hint)
+
+        err2, hint2 = _classify_gdrive_html('<form><input name="uuid" value="xyz99"></form>')
+        self.assertEqual(hint2, "uuid=xyz99")
+
 
 class TestImageEditingAndPreservation(unittest.TestCase):
 

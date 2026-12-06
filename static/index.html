@@ -359,7 +359,11 @@
             <span class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400">Unchanged Source</span>
           </div>
           <div class="relative aspect-[4/3] bg-slate-950 rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
-            <img id="preview-img-raw" src="" alt="Original Photo" class="w-full h-full object-contain">
+            <img id="preview-img-raw" src="" alt="Original Photo" class="hidden w-full h-full object-contain">
+            <div id="preview-raw-placeholder" class="text-xs text-slate-500 flex flex-col items-center gap-2 px-4 text-center">
+              <i data-lucide="image" class="w-6 h-6 text-slate-600"></i>
+              <span>Waiting for image preview...</span>
+            </div>
           </div>
         </div>
 
@@ -370,15 +374,19 @@
             <span id="preview-stamp-badge" class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Updated</span>
           </div>
           <div class="relative aspect-[4/3] bg-slate-950 rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
-            <img id="preview-img-edited" src="" alt="Updated Stamp" class="w-full h-full object-contain">
+            <img id="preview-img-edited" src="" alt="Updated Stamp" class="hidden w-full h-full object-contain">
+            <div id="preview-edited-placeholder" class="text-xs text-slate-500 flex flex-col items-center gap-2 px-4 text-center">
+              <i data-lucide="sparkles" class="w-6 h-6 text-slate-600"></i>
+              <span>Waiting for stamp rendering...</span>
+            </div>
           </div>
         </div>
       </div>
 
       <!-- Stamp Verification Card -->
       <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p class="font-semibold text-white" id="sample-verify-msg">Stamp detected and verified.</p>
+        <div class="flex-1 min-w-[240px]">
+          <p class="font-semibold text-white break-words" id="sample-verify-msg">Stamp detected and verified.</p>
           <p class="text-slate-400 text-[11px] mt-0.5">Scene, coordinates, address, and map preview preserved. Only weekday and date modified.</p>
         </div>
         <div class="flex flex-wrap items-center gap-3">
@@ -944,9 +952,23 @@
       stepSamplePreview.classList.remove('hidden');
       stepSamplePreview.scrollIntoView({ behavior: 'smooth' });
 
-      document.getElementById('preview-img-raw').src = '';
-      document.getElementById('preview-img-edited').src = '';
-      document.getElementById('sample-verify-msg').textContent = `Fetching and inspecting Row ${rowId}...`;
+      const rawImg = document.getElementById('preview-img-raw');
+      const edImg = document.getElementById('preview-img-edited');
+      const rawPh = document.getElementById('preview-raw-placeholder');
+      const edPh = document.getElementById('preview-edited-placeholder');
+      const msgEl = document.getElementById('sample-verify-msg');
+
+      rawImg.classList.add('hidden');
+      edImg.classList.add('hidden');
+      rawImg.src = '';
+      edImg.src = '';
+      rawPh.classList.remove('hidden');
+      edPh.classList.remove('hidden');
+      rawPh.innerHTML = `<i data-lucide="loader" class="w-6 h-6 text-sky-400 animate-spin"></i><span>Fetching Row ${rowId} photo...</span>`;
+      edPh.innerHTML = `<i data-lucide="loader" class="w-6 h-6 text-emerald-400 animate-spin"></i><span>Rendering updated stamp...</span>`;
+      msgEl.className = "font-semibold text-white break-words";
+      msgEl.textContent = `Fetching and inspecting Row ${rowId}...`;
+      if (window.lucide) lucide.createIcons();
 
       const payload = {
         upload_id: currentUploadId,
@@ -968,12 +990,21 @@
         }
 
         const data = await resp.json();
-        document.getElementById('preview-img-raw').src = data.raw_image_url;
-        document.getElementById('preview-img-edited').src = data.edited_image_url;
-        document.getElementById('sample-verify-msg').textContent = `Verified: ${data.assigned_weekday}, ${data.assigned_date} (${data.original_time}). Layout: ${data.detected_layout}`;
+        rawImg.src = data.raw_image_url;
+        edImg.src = data.edited_image_url;
+        rawImg.classList.remove('hidden');
+        edImg.classList.remove('hidden');
+        rawPh.classList.add('hidden');
+        edPh.classList.add('hidden');
+        msgEl.className = "font-semibold text-emerald-400 break-words";
+        msgEl.textContent = `Verified: ${data.assigned_weekday}, ${data.assigned_date} (${data.original_time}). Layout: ${data.detected_layout}`;
 
       } catch (e) {
-        document.getElementById('sample-verify-msg').textContent = "Preview error: " + e.message;
+        rawPh.innerHTML = `<i data-lucide="shield-alert" class="w-7 h-7 text-rose-400"></i><span class="text-rose-300 font-medium">Preview Unavailable</span>`;
+        edPh.innerHTML = `<i data-lucide="shield-alert" class="w-7 h-7 text-rose-400"></i><span class="text-rose-300 font-medium">Check Image URL Access</span>`;
+        msgEl.className = "font-semibold text-rose-400 break-words";
+        msgEl.textContent = "Preview error: " + e.message;
+        if (window.lucide) lucide.createIcons();
       }
     }
 

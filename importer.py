@@ -225,39 +225,42 @@ def detect_columns(headers: List[str], rows: List[List[Any]]) -> Dict[str, Optio
 
     result["url_col"] = best_url_col if best_url_col is not None else 0
 
-    # 2. Detect ID Column
-    id_keywords = ['image id', 'photo id', 'id', 'sl no', 'sl.no', 'serial no', 'asset id', 'pole id', 'barcode', 'code']
-    for idx, h in enumerate(headers):
-        if idx == result["url_col"]:
-            continue
-        h_lower = str(h).lower().strip()
-        for kw in id_keywords:
-            if kw == h_lower or kw in h_lower:
+    # 2. Detect ID Column (use word boundaries so 'width' does not match 'id')
+    id_keywords = ['image id', 'photo id', 'asset id', 'pole id', 'serial no', 'sl no', 'sl.no', 'id', 'barcode', 'code']
+    for kw in id_keywords:
+        pat = re.compile(r'(?:^|[^a-z0-9])' + re.escape(kw) + r'(?:$|[^a-z0-9])')
+        for idx, h in enumerate(headers):
+            if idx == result["url_col"]:
+                continue
+            h_lower = str(h).lower().strip()
+            if kw == h_lower or pat.search(h_lower):
                 result["id_col"] = idx
                 break
         if result["id_col"] is not None:
             break
 
     # 3. Detect Date / Time Column
-    date_keywords = ['target date', 'updated date', 'date', 'survey date']
-    for idx, h in enumerate(headers):
-        if idx in (result["url_col"], result["id_col"]):
-            continue
-        h_lower = str(h).lower().strip()
-        for kw in date_keywords:
-            if kw in h_lower:
+    date_keywords = ['target date', 'updated date', 'survey date', 'date']
+    for kw in date_keywords:
+        pat = re.compile(r'(?:^|[^a-z0-9])' + re.escape(kw) + r'(?:$|[^a-z0-9])')
+        for idx, h in enumerate(headers):
+            if idx in (result["url_col"], result["id_col"]):
+                continue
+            h_lower = str(h).lower().strip()
+            if kw == h_lower or pat.search(h_lower):
                 result["date_col"] = idx
                 break
         if result["date_col"] is not None:
             break
 
-    time_keywords = ['timestamp', 'time', 'photo time', 'capture time']
-    for idx, h in enumerate(headers):
-        if idx in (result["url_col"], result["id_col"]):
-            continue
-        h_lower = str(h).lower().strip()
-        for kw in time_keywords:
-            if kw in h_lower:
+    time_keywords = ['timestamp', 'photo time', 'capture time', 'time']
+    for kw in time_keywords:
+        pat = re.compile(r'(?:^|[^a-z0-9])' + re.escape(kw) + r'(?:$|[^a-z0-9])')
+        for idx, h in enumerate(headers):
+            if idx in (result["url_col"], result["id_col"]):
+                continue
+            h_lower = str(h).lower().strip()
+            if kw == h_lower or pat.search(h_lower):
                 result["time_col"] = idx
                 break
         if result["time_col"] is not None:
