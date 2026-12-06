@@ -216,12 +216,15 @@ class TestImageEditingAndPreservation(unittest.TestCase):
         self.assertEqual(png_diff, 0, "Lossless pixel preservation was not exactly 0!")
 
     def test_parse_stamp_variants(self):
-        """Verify abbreviated weekdays, unpadded hours, glued PMGMT, and optional GMT."""
+        """Verify abbreviated weekdays, unpadded hours, glued PMGMT, fuzzy OCR typos, and optional GMT."""
         cases = [
             ("Sat,05/12/20264:42PM", "Saturday", "abbr", "4:42 PM", ""),
             ("Sunday,06/12/202603:10PM", "Sunday", "full", "03:10 PM", ""),
             ("Wednesday,02/09/202612:55PMGMT", "Wednesday", "full", "12:55 PM", "GMT"),
             ("Monday,08/06/202609:15AMGMT+05:30", "Monday", "full", "09:15 AM", "GMT +05:30"),
+            ("Suncay,06/12/202809:33AM", "Sunday", "full", "09:33 AM", ""),
+            ("Mondoy,01/12/202609.33AM", "Monday", "full", "09:33 AM", ""),
+            ("5at,05/12/20264:42PM", "Saturday", "abbr", "4:42 PM", ""),
         ]
         for raw, exp_day, exp_fmt, exp_time, exp_tz in cases:
             parsed = parse_stamp_text(raw)

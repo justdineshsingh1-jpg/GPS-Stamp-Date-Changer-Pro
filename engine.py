@@ -6,6 +6,7 @@ and updates only the visible weekday and calendar date in the GPS overlay.
 
 import os
 import re
+import difflib
 import cv2
 import numpy as np
 from datetime import datetime, timedelta
@@ -45,6 +46,44 @@ except Exception:
     HAS_PYTESSERACT = False
 
 
+def _fuzzy_match_weekday(prefix: str) -> Tuple[Optional[str], str]:
+    """
+    Matches exact or OCR-corrupted weekday names before the date token
+    (e.g. 'Suncay' -> ('Sunday', 'full'), '5at' -> ('Saturday', 'abbr')).
+    """
+    cleaned = re.sub(r'[^a-zA-Z0-9]', '', prefix).lower()
+    if not cleaned:
+        return None, 'none'
+
+    trans = str.maketrans({'5': 's', '0': 'o', '1': 'l', '3': 'e', '6': 'g', '8': 'b'})
+    norm = cleaned.translate(trans)
+
+    if len(norm) >= 4:
+        best_day, best_ratio = None, 0.0
+        for d in DAYS:
+            ratio = difflib.SequenceMatcher(None, norm, d.lower()).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_day = d
+        if best_ratio >= 0.58:
+            return best_day, 'full'
+        # Structural guard: 5+ letters before DD/MM/YYYY in GPS stamp is always a full weekday
+        if len(norm) >= 5:
+            return 'Monday', 'full'
+
+    if len(norm) == 3:
+        best_abbr, best_ratio = None, 0.0
+        for abbr in DAY_ABBRS:
+            ratio = difflib.SequenceMatcher(None, norm, abbr.lower()).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_abbr = abbr
+        if best_ratio >= 0.65 and best_abbr:
+            return ABBR_TO_FULL[best_abbr.lower()], 'abbr'
+
+    return None, 'none'
+
+
 def parse_stamp_text(raw_text: str) -> Dict[str, Any]:
     """
     Parses weekday style (full vs 3-letter abbreviation vs none), date separator,
@@ -54,10 +93,8 @@ def parse_stamp_text(raw_text: str) -> Dict[str, Any]:
     m_date = re.search(r'(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})', raw_text)
     ext_date = m_date.group(1) if m_date else None
     date_sep = '-' if (ext_date and '-' in ext_date) else '/'
-    remainder = raw_text
-    if m_date:
-        # Remove date digits before matching time so '20264:42' never matches '64:42'
-        remainder = raw_text[:m_date.start()] + ' ' + raw_text[m_date.end():]
+    prefix = raw_text[:m_date.start()] if m_date else ""
+    remainder = (raw_text[:m_date.start()] + ' ' + raw_text[m_date.end():]) if m_date else raw_text
 
     detected_day = None
     weekday_format = 'none'
@@ -72,8 +109,10 @@ def parse_stamp_text(raw_text: str) -> Dict[str, Any]:
                 detected_day = ABBR_TO_FULL[abbr.lower()]
                 weekday_format = 'abbr'
                 break
+    if not detected_day and prefix:
+        detected_day, weekday_format = _fuzzy_match_weekday(prefix)
 
-    m_time = re.search(r'(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?', remainder, re.IGNORECASE)
+    m_time = re.search(r'(?<!\d)(\d{1,2})[:.](\d{2})(?::(\d{2}))?\s*(AM|PM)?', remainder, re.IGNORECASE)
     if m_time:
         hh_raw = m_time.group(1)
         mm = m_time.group(2)
@@ -298,6 +337,7 @@ def _locate_clean_text_band(img_bgr: np.ndarray, ox1: int, oy1: int, ox2: int, o
     # Estimate foreground white opacity alpha
     fg_sub_diff = fg_diff[g_top_rel:g_bot_rel + 1, max(0, g_left - sx1):min(fg_diff.shape[1], g_right - sx1 + 1)]
     fg_sub_bgr = roi_bgr[g_top_rel:g_bot_rel + 1, max(0, g_left - sx1):min(fg_diff.shape[1], g_right - sx1 + 1)]
+    glyph_h = max(8, g_bot_rel - g_top_rel + 1)
     stroke_pts = fg_sub_diff > max(28, int(np.max(fg_sub_diff) * 0.45)) if fg_sub_diff.size > 0 else np.array([])
     alpha = 1.0
     if fg_sub_bgr.size > 0 and np.any(stroke_pts):
@@ -305,7 +345,8 @@ def _locate_clean_text_band(img_bgr: np.ndarray, ox1: int, oy1: int, ox2: int, o
         fg_p90 = np.percentile(fg_sub_bgr[stroke_pts], 90, axis=0)
         denom = np.maximum(1.0, 255.0 - bg_med)
         alpha_ch = (fg_p90 - bg_med) / denom
-        alpha = float(np.clip(np.median(alpha_ch), 0.72, 1.0))
+        min_alpha = 0.80 if glyph_h <= 12 else 0.74
+        alpha = float(np.clip(np.median(alpha_ch), min_alpha, 1.0))
 
     return {
         "g_left": g_left,
@@ -313,7 +354,7 @@ def _locate_clean_text_band(img_bgr: np.ndarray, ox1: int, oy1: int, ox2: int, o
         "g_right": g_right,
         "g_bot": sy1 + g_bot_rel,
         "glyph_w": max(10, g_right - g_left + 1),
-        "glyph_h": max(8, g_bot_rel - g_top_rel + 1),
+        "glyph_h": glyph_h,
         "clean_y1": sy1 + clean_y1_rel,
         "clean_y2": sy1 + clean_y2_rel,
         "alpha": alpha,
@@ -327,7 +368,7 @@ def _fit_font_size(font_name: str, reference_text: str, target_w: int, target_gh
     best_sz = fallback_sz
     best_err = float('inf')
     lo = max(8, int(target_gh * 0.7))
-    hi = min(64, max(24, int(target_gh * 1.9)))
+    hi = min(64, max(12, int(target_gh * 1.45)))
     for sz in range(lo, hi + 1):
         f = load_font(font_name, sz)
         bb = f.getbbox(reference_text)
@@ -338,6 +379,25 @@ def _fit_font_size(font_name: str, reference_text: str, target_w: int, target_gh
             best_err = err
             best_sz = sz
     return best_sz
+
+
+def _find_date_ocr_item(ocr_results: Any) -> Any:
+    """Finds the OCR line containing the GPS stamp date, supporting OCR typos in weekday names."""
+    if not ocr_results:
+        return None
+    for item in ocr_results:
+        txt = item[1].replace(' ', '')
+        low = txt.lower()
+        if low.startswith(('lat', 'long', 'note', 'gps')):
+            continue
+        m_d = re.search(r'\d{1,2}[/-]\d{1,2}[/-]\d{2,4}', txt)
+        if not m_d:
+            continue
+        has_time_or_tz = bool(re.search(r'(?:\d{1,2}[:.]\d{2}|AM|PM|GMT|UTC)', txt, re.IGNORECASE))
+        prefix_letters = len(re.sub(r'[^a-zA-Z]', '', txt[:m_d.start()]))
+        if has_time_or_tz or prefix_letters >= 3:
+            return item
+    return None
 
 
 def detect_map_camera_elements(img_bgr: np.ndarray) -> Dict[str, Any]:
@@ -357,23 +417,32 @@ def detect_map_camera_elements(img_bgr: np.ndarray) -> Dict[str, Any]:
     if HAS_RAPID_OCR and RAPID_OCR is not None:
         try:
             offset_y = int(h * 0.55)
-            ocr_results, _ = RAPID_OCR(img_bgr[offset_y:, :])
+            roi_bgr = img_bgr[offset_y:, :]
+            ocr_results, _ = RAPID_OCR(roi_bgr)
+            date_line_item = _find_date_ocr_item(ocr_results)
+            scale_factor = 1.0
+
+            # Low-res / blurry fallback: 2x Lanczos upscale + light sharpening if 1x missed the date line
+            if date_line_item is None and roi_bgr.size > 0:
+                upscaled = cv2.resize(roi_bgr, (0, 0), fx=2.0, fy=2.0, interpolation=cv2.INTER_LANCZOS4)
+                blur = cv2.GaussianBlur(upscaled, (0, 0), 1.0)
+                sharp = cv2.addWeighted(upscaled, 1.4, blur, -0.4, 0)
+                ocr_results_2x, _ = RAPID_OCR(sharp)
+                cand_2x = _find_date_ocr_item(ocr_results_2x)
+                if cand_2x is not None:
+                    ocr_results = ocr_results_2x
+                    date_line_item = cand_2x
+                    scale_factor = 0.5
+
             if ocr_results:
-                date_line_item = None
-                for item in ocr_results:
-                    txt = item[1].replace(' ', '')
-                    if re.search(r'(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun).*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}', txt, re.IGNORECASE) or re.search(r'\d{1,2}[/-]\d{1,2}[/-]\d{2,4}.*(?:AM|PM)', txt, re.IGNORECASE):
-                        date_line_item = item
-                        break
-                
                 if date_line_item:
                     raw_text = date_line_item[1]
                     box = date_line_item[0]
                     conf = float(date_line_item[2])
-                    x1 = int(min(pt[0] for pt in box))
-                    y1 = int(min(pt[1] for pt in box) + offset_y)
-                    x2 = int(max(pt[0] for pt in box))
-                    y2 = int(max(pt[1] for pt in box) + offset_y)
+                    x1 = int(min(pt[0] for pt in box) * scale_factor)
+                    y1 = int(min(pt[1] for pt in box) * scale_factor + offset_y)
+                    x2 = int(max(pt[0] for pt in box) * scale_factor)
+                    y2 = int(max(pt[1] for pt in box) * scale_factor + offset_y)
                     box_h = y2 - y1
 
                     # Merge split boxes on the same row (e.g. split GMT box) if any
@@ -383,10 +452,10 @@ def detect_map_camera_elements(img_bgr: np.ndarray) -> Dict[str, Any]:
                         if other is date_line_item:
                             continue
                         ob = other[0]
-                        ox1 = int(min(pt[0] for pt in ob))
-                        oy1 = int(min(pt[1] for pt in ob) + offset_y)
-                        ox2 = int(max(pt[0] for pt in ob))
-                        oy2 = int(max(pt[1] for pt in ob) + offset_y)
+                        ox1 = int(min(pt[0] for pt in ob) * scale_factor)
+                        oy1 = int(min(pt[1] for pt in ob) * scale_factor + offset_y)
+                        ox2 = int(max(pt[0] for pt in ob) * scale_factor)
+                        oy2 = int(max(pt[1] for pt in ob) * scale_factor + offset_y)
                         ocy = (oy1 + oy2) / 2.0
                         otxt = other[1].strip()
                         if abs(ocy - cy) <= box_h * 0.45 and ox1 > x2 - 5 and ox1 < x2 + int(w * 0.35):
